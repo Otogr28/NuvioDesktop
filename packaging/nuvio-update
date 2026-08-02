@@ -96,6 +96,19 @@ cmd_install() {
     pkg=$(find "$BUILD_DIR" -maxdepth 1 -name '*.pkg.tar.zst' -printf '%T@ %p\n' \
         | sort -rn | head -1 | cut -d' ' -f2-)
     [[ -z "$pkg" ]] && { err "no package built yet, run: nuvio-update prepare"; return 1; }
+
+    # This package conflicts with the AUR ones. pacman -U --noconfirm answers "no"
+    # to the replace prompt and aborts, so drop them first.
+    local ours="nuvio-desktop-nop2p" installed conflicting=()
+    for installed in nuvio-desktop nuvio-desktop-bin nuvio; do
+        [[ "$installed" == "$ours" ]] && continue
+        pacman -Qq "$installed" &>/dev/null && conflicting+=("$installed")
+    done
+    if [[ ${#conflicting[@]} -gt 0 ]]; then
+        say "removing conflicting package(s): ${conflicting[*]}"
+        sudo pacman -Rdd --noconfirm "${conflicting[@]}" || return 1
+    fi
+
     say "installing $pkg"
     sudo pacman -U --noconfirm "$pkg"
 }
