@@ -70,6 +70,12 @@ actual object P2pStreamingEngine {
     }
 
     actual suspend fun startStream(request: P2pStreamRequest): String = withContext(Dispatchers.IO) {
+        // NO-P2P FORK: refuse every P2P stream. This build must never join a
+        // swarm, announce to a tracker or touch the DHT. Bail out before any
+        // magnet is built and before the TorrServer process is spawned.
+        throw P2pStreamingException("P2P streaming is disabled in this build")
+
+        @Suppress("UNREACHABLE_CODE")
         stopStreamNow(stopBinary = false)
         val generation = nextStreamGeneration()
         _state.value = P2pStreamingState.Connecting()
@@ -458,6 +464,12 @@ actual object P2pStreamingEngine {
             proc?.isAlive == true
 
         private fun resolveBinaryFile(): File {
+            // NO-P2P FORK: second line of defence. Even if some future upstream
+            // call path reaches binary.start(), there is no binary to resolve,
+            // so ProcessBuilder is never constructed.
+            throw P2pStreamingException("TorrServer is not available in this build")
+
+            @Suppress("UNREACHABLE_CODE")
             configuredBinaryPath()?.let { configured ->
                 val file = File(configured)
                 if (file.exists()) return file
