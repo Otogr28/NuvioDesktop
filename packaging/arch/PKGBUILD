@@ -1,0 +1,98 @@
+# Builds the no-p2p fork of Nuvio Desktop from the local clone.
+#
+# Differences from the AUR nuvio-desktop package:
+#   - builds the no-p2p branch, so TorrServer/BitTorrent is compiled out
+#   - writes a real local.properties, so sign-in and Trakt actually work
+#     (the AUR recipe does `touch local.properties`, which leaves the Supabase
+#     URL empty and sends every login to https://localhost)
+#   - verifies the de-torrent invariants before packaging
+
+pkgname=nuvio-desktop-nop2p
+_pkgname=nuvio
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="Nuvio Desktop media hub, built from the no-p2p fork (BitTorrent removed)"
+arch=('x86_64')
+url="https://github.com/Otogr28/NuvioDesktop"
+license=('GPL-3.0-or-later')
+depends=('java-runtime>=17' 'mpv')
+makedepends=('git' 'java-environment>=17' 'patchelf' 'pkgconf')
+provides=('nuvio' 'nuvio-desktop')
+conflicts=('nuvio' 'nuvio-desktop' 'nuvio-desktop-bin')
+
+_fork="${NUVIO_FORK_DIR:-$HOME/Documents/Repos/forks/NuvioDesktop}"
+_branch="${NUVIO_FORK_BRANCH:-no-p2p}"
+
+source=("${_pkgname}::git+file://${_fork}#branch=${_branch}")
+sha256sums=('SKIP')
+
+pkgver() {
+	cd "${srcdir}/${_pkgname}"
+	# e.g. 0.1.16-alpha plus 2 fork commits -> 0.1.16_alpha.r2
+	local desc
+	desc=$(git describe --tags --match '0.1.*' --long 2>/dev/null) || { echo "0.0.0"; return; }
+	printf '%s.r%s' \
+		"$(sed 's/-[0-9]*-g[0-9a-f]*$//; s/-/_/g' <<<"$desc")" \
+		"$(sed 's/.*-\([0-9]*\)-g[0-9a-f]*$/\1/' <<<"$desc")"
+}
+
+prepare() {
+	cd "${srcdir}/${_pkgname}"
+
+	# Refuse to package a build whose de-torrent patches did not survive.
+	bash packaging/verify-no-p2p.sh
+
+	# Runtime config upstream injects from CI secrets.
+	install -Dm600 packaging/nuvio-runtime.properties local.properties
+
+	# De-duplicate XML keys in the Italian translation (breaks the resource
+	# compiler on some tags).
+	_it_strings="composeApp/src/commonMain/composeResources/values-it/strings.xml"
+	if [ -f "${_it_strings}" ]; then
+		awk 'match($0, /name="([^"]+)"/, arr) { if (seen[arr[1]]++) next } { print }' \
+			"${_it_strings}" >"${_it_strings}.tmp" && mv "${_it_strings}.tmp" "${_it_strings}"
+	fi
+}
+
+build() {
+	cd "${srcdir}/${_pkgname}"
+	./gradlew :composeApp:createReleaseDistributable --no-configuration-cache
+}
+
+package() {
+	cd "${srcdir}/${_pkgname}"
+	_app_dir="composeApp/build/compose/binaries/main-release/app/Nuvio"
+
+	# The upstream packaging step vendors a TorrServer binary into the app
+	# resources. Belt and braces: never let one into the package.
+	find "${_app_dir}" -iname '*torrserver*' -type f -delete 2>/dev/null || true
+
+	install -d "${pkgdir}/opt/${_pkgname}"
+	cp -Rp "${_app_dir}/." "${pkgdir}/opt/${_pkgname}/"
+
+	install -d "${pkgdir}/usr/bin"
+	cat <<'EOF' >"${pkgdir}/usr/bin/nuvio"
+#!/bin/sh
+export LD_LIBRARY_PATH="/opt/nuvio/lib:/opt/nuvio/lib/runtime/lib:${LD_LIBRARY_PATH}"
+exec "/opt/nuvio/bin/Nuvio" "$@"
+EOF
+	chmod +x "${pkgdir}/usr/bin/${_pkgname}"
+
+	install -d "${pkgdir}/usr/share/applications"
+	cat <<EOF >"${pkgdir}/usr/share/applications/${_pkgname}.desktop"
+[Desktop Entry]
+Name=Nuvio
+Comment=${pkgdesc}
+Exec=${_pkgname}
+Icon=${_pkgname}
+Type=Application
+Categories=AudioVideo;Player;
+Terminal=false
+EOF
+
+	_icon_src="composeApp/src/desktopMain/resources/icons/nuvio-app-icon.png"
+	if [ -f "${_icon_src}" ]; then
+		install -Dm644 "${_icon_src}" \
+			"${pkgdir}/usr/share/icons/hicolor/256x256/apps/${_pkgname}.png"
+	fi
+}
